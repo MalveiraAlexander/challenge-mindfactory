@@ -1,0 +1,259 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// BPM de Trámites de Oficina — Prisma schema
+// PostgreSQL. Mapeo a snake_case en DB; modelos en PascalCase en código.
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ────────────────────────────────────────
+
+enum RolInterno {
+  ADMIN
+  MESA_ENTRADA
+  OPERADOR
+  SUPERVISOR
+  AUDITOR
+}
+
+enum EstadoExterno {
+  PENDIENTE_VERIFICACION
+  ACTIVO
+  BLOQUEADO
+}
+
+enum OrigenTramite {
+  INTERNO_INTERNO
+  INTERNO_EXTERNO
+  EXTERNO_INTERNO
+}
+
+enum EstadoTramite {
+  BORRADOR
+  INGRESADO
+  EN_REVISION
+  OBSERVADO
+  ESPERANDO_EXTERNO
+  ESPERANDO_INTERNO
+  APROBADO
+  RECHAZADO
+  CANCELADO
+  CERRADO
+}
+
+enum Prioridad {
+  BAJA
+  MEDIA
+  ALTA
+  URGENTE
+}
+
+enum AccionMovimiento {
+  CREAR
+  INGRESAR
+  TOMAR
+  ASIGNAR
+  DERIVAR
+  OBSERVAR
+  RESPONDER_OBSERVACION
+  SOLICITAR_INTERVENCION_EXTERNA
+  RESPONDER_INTERVENCION_EXTERNA
+  APROBAR
+  RECHAZAR
+  CANCELAR
+  CERRAR
+}
+
+enum TipoUsuario {
+  INTERNO
+  EXTERNO
+}
+
+enum VisibilidadComentario {
+  INTERNA
+  EXTERNA
+  TODOS
+}
+
+// ─────────────────────────── Identidad ──────────────────────────────────────
+
+model Area {
+  id     String  @id @default(uuid())
+  nombre String
+  codigo String  @unique
+  activa Boolean @default(true)
+
+  usuariosInternos   UsuarioInterno[]
+  tiposTramiteInicio TipoTramite[]
+  tramitesActuales   Tramite[]        @relation("AreaActual")
+
+  movimientosDesde MovimientoTramite[] @relation("AreaAnterior")
+  movimientosHacia MovimientoTramite[] @relation("AreaNueva")
+
+  @@map("areas")
+}
+
+model UsuarioInterno {
+  id            String     @id @default(uuid())
+  nombre        String
+  email         String     @unique
+  areaId        String     @map("area_id")
+  rol           RolInterno
+  azureObjectId String?    @unique @map("azure_object_id")
+  activo        Boolean    @default(true)
+  fechaAlta     DateTime   @default(now()) @map("fecha_alta")
+
+  area               Area      @relation(fields: [areaId], references: [id])
+  tramitesAsignados  Tramite[] @relation("UsuarioAsignado")
+
+  @@index([areaId])
+  @@map("usuarios_internos")
+}
+
+model UsuarioExterno {
+  id           String        @id @default(uuid())
+  nombre       String
+  email        String        @unique
+  documento    String
+  organizacion String?
+  estado       EstadoExterno @default(PENDIENTE_VERIFICACION)
+  passwordHash String?       @map("password_hash")
+  fechaAlta    DateTime      @default(now()) @map("fecha_alta")
+
+  tramites    Tramite[]    @relation("UsuarioExternoTramite")
+  magicTokens MagicToken[]
+
+  @@map("usuarios_externos")
+}
+
+// Magic link / verificación de email para usuarios externos.
+model MagicToken {
+  id          String    @id @default(uuid())
+  usuarioId   String    @map("usuario_externo_id")
+  tokenHash   String    @unique @map("token_hash")
+  purpose     String // LOGIN | VERIFY
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  usuario UsuarioExterno @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  @@index([usuarioId])
+  @@map("magic_tokens")
+}
+
+// ──────────────────────────── Dominio BPM ───────────────────────────────────
+
+model TipoTramite {
+  id                  String   @id @default(uuid())
+  codigo              String   @unique
+  nombre              String
+  descripcion         String?
+  activo              Boolean  @default(true)
+  requiereExterno     Boolean  @default(false) @map("requiere_externo")
+  permiteInicioExterno Boolean @default(false) @map("permite_inicio_externo")
+  slaHoras            Int      @map("sla_horas")
+  areaInicialId       String?  @map("area_inicial_id")
+
+  areaInicial Area?     @relation(fields: [areaInicialId], references: [id])
+  tramites    Tramite[]
+
+  @@map("tipos_tramite")
+}
+
+model Tramite {
+  id                String        @id @default(uuid())
+  numero            String        @unique
+  tipoTramiteId     String        @map("tipo_tramite_id")
+  titulo            String
+  descripcion       String
+  origen            OrigenTramite
+  estado            EstadoTramite @default(BORRADOR)
+  prioridad         Prioridad     @default(MEDIA)
+  areaActualId      String?       @map("area_actual_id")
+  usuarioAsignadoId String?       @map("usuario_asignado_id")
+  usuarioExternoId  String?       @map("usuario_externo_id")
+  creadoPorTipo     TipoUsuario   @map("creado_por_tipo")
+  creadoPorId       String        @map("creado_por_id")
+  fechaCreacion     DateTime      @default(now()) @map("fecha_creacion")
+  fechaActualizacion DateTime     @updatedAt @map("fecha_actualizacion")
+  fechaCierre       DateTime?     @map("fecha_cierre")
+
+  // Optimistic-lock / control de concurrencia para "tomar" trámite.
+  version Int @default(0)
+
+  tipoTramite    TipoTramite     @relation(fields: [tipoTramiteId], references: [id])
+  areaActual     Area?           @relation("AreaActual", fields: [areaActualId], references: [id])
+  usuarioAsignado UsuarioInterno? @relation("UsuarioAsignado", fields: [usuarioAsignadoId], references: [id])
+  usuarioExterno UsuarioExterno? @relation("UsuarioExternoTramite", fields: [usuarioExternoId], references: [id])
+
+  movimientos MovimientoTramite[]
+  documentos  DocumentoTramite[]
+  comentarios ComentarioTramite[]
+
+  @@index([estado])
+  @@index([origen])
+  @@index([areaActualId])
+  @@index([usuarioExternoId])
+  @@map("tramites")
+}
+
+model MovimientoTramite {
+  id             String           @id @default(uuid())
+  tramiteId      String           @map("tramite_id")
+  estadoAnterior EstadoTramite?   @map("estado_anterior")
+  estadoNuevo    EstadoTramite    @map("estado_nuevo")
+  areaAnteriorId String?          @map("area_anterior_id")
+  areaNuevaId    String?          @map("area_nueva_id")
+  usuarioTipo    TipoUsuario      @map("usuario_tipo")
+  usuarioId      String           @map("usuario_id")
+  accion         AccionMovimiento
+  comentario     String?
+  fecha          DateTime         @default(now())
+
+  tramite     Tramite @relation(fields: [tramiteId], references: [id], onDelete: Cascade)
+  areaAnterior Area?  @relation("AreaAnterior", fields: [areaAnteriorId], references: [id])
+  areaNueva   Area?   @relation("AreaNueva", fields: [areaNuevaId], references: [id])
+
+  @@index([tramiteId])
+  @@map("movimientos_tramite")
+}
+
+model DocumentoTramite {
+  id           String      @id @default(uuid())
+  tramiteId    String      @map("tramite_id")
+  nombreArchivo String     @map("nombre_archivo")
+  mimeType     String      @map("mime_type")
+  size         Int
+  storageKey   String      @map("storage_key")
+  visibilidad  VisibilidadComentario @default(TODOS)
+  subidoPorTipo TipoUsuario @map("subido_por_tipo")
+  subidoPorId  String      @map("subido_por_id")
+  fechaCarga   DateTime    @default(now()) @map("fecha_carga")
+
+  tramite Tramite @relation(fields: [tramiteId], references: [id], onDelete: Cascade)
+
+  @@index([tramiteId])
+  @@map("documentos_tramite")
+}
+
+model ComentarioTramite {
+  id          String                @id @default(uuid())
+  tramiteId   String                @map("tramite_id")
+  mensaje     String
+  visibilidad VisibilidadComentario @default(TODOS)
+  autorTipo   TipoUsuario           @map("autor_tipo")
+  autorId     String                @map("autor_id")
+  fecha       DateTime              @default(now())
+
+  tramite Tramite @relation(fields: [tramiteId], references: [id], onDelete: Cascade)
+
+  @@index([tramiteId])
+  @@map("comentarios_tramite")
+}

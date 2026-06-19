@@ -1,0 +1,9 @@
+export { AuthController } from './auth.controller';
+export { TramitesController } from './tramites.controller';
+export { ComentariosController } from './comentarios.controller';
+export { DocumentosController } from './documentos.controller';
+export { ConfigController } from './config.controller';
+export { CatalogoController } from './catalogo.controller';
+export { UsuariosExternosController } from './usuarios.controller';
+export { DashboardController } from './dashboard.controller';
+export { HealthController } from './health.controller';
